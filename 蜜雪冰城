@@ -1,0 +1,77 @@
+// 蜜雪冰城圈X自动签到核心脚本 - 适配mxsa.mxbc.net最新接口
+try {
+    // 1. 解析原接口响应体（不影响原小程序功能）
+    const res = JSON.parse($response.body);
+    // 2. 从圈X环境变量读取已提取的身份参数（参数获取重写写入）
+    const accessToken = $persistentStore.read("mxbc_accessToken"); // 核心身份Token
+    const customerId = $persistentStore.read("mxbc_customerId");   // 用户唯一ID
+    const openId = $persistentStore.read("mxbc_openId");         // 小程序OpenID
+
+    // 3. 校验关键参数，缺失则提示
+    if (!accessToken || !customerId) {
+        $notify("蜜雪冰城签到", "失败", "缺失核心身份参数！\n请检查：1. 是否开启参数获取重写 2. 是否重新进入小程序「我的」页面");
+        $done({ body: $response.body });
+        return;
+    }
+
+    // 4. 构造签到请求参数（蜜雪冰城最新接口要求）
+    const signinUrl = "https://mxsa.mxbc.net/api/v1/signin"; // 最新签到核心接口
+    const signinHeaders = {
+        "Content-Type": "application/json;charset=UTF-8",
+        "Authorization": `Bearer ${accessToken}`, // 身份验证核心（必带）
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.61(0x18003d29) NetType/WIFI Language/zh_CN",
+        "Referer": "https://servicewechat.com/wx1234567890/123/page-frame.html" // 模拟小程序来源
+    };
+    const signinBody = JSON.stringify({
+        customerId: customerId,
+        openId: openId,
+        source: "wechat_mini" // 来源标记：微信小程序
+    });
+
+    // 5. 发送签到请求（圈X专属$task.fetch API）
+    $task.fetch({
+        url: signinUrl,
+        method: "POST", // 蜜雪冰城签到接口为POST请求（不可改为GET）
+        headers: signinHeaders,
+        body: signinBody
+    }).then(signRes => {
+        // 6. 解析签到结果并推送通知
+        const signResult = JSON.parse(signRes.body);
+        let title = "蜜雪冰城签到";
+        let subtitle = "结果";
+        let content = "";
+
+        // 适配蜜雪冰城常见返回码（最新接口）
+        switch (signResult.code) {
+            case 200:
+                content = `签到成功！\n今日积分：+${signResult.data?.points || 1}\n累计积分：${signResult.data?.totalPoints || "未知"}`;
+                break;
+            case 400:
+                content = "签到失败：今日已签到，请勿重复操作！";
+                break;
+            case 401:
+                content = "签到失败：Token过期/身份失效！\n请重新进入小程序「我的」页面刷新参数";
+                $persistentStore.remove("mxbc_accessToken"); // 清除过期Token
+                break;
+            case 500:
+                content = "签到失败：服务器维护中，请稍后再试！";
+                break;
+            default:
+                content = `签到失败：${signResult.msg || "接口返回未知错误"}\n错误码：${signResult.code}`;
+        }
+
+        // 推送签到结果到手机通知栏
+        $notify(title, subtitle, content);
+        // 不修改原小程序响应，确保小程序正常使用
+        $done({ body: $response.body });
+    }, err => {
+        // 网络错误/请求失败处理
+        $notify("蜜雪冰城签到", "失败", `网络请求错误！\n原因：${err.message || "超时/域名无法访问"}`);
+        $done({ body: $response.body });
+    });
+
+} catch (e) {
+    // 脚本执行异常处理
+    $notify("蜜雪冰城签到", "脚本异常", `执行失败：${e.message}\n请检查脚本是否兼容最新圈X版本`);
+    $done({ body: $response.body });
+}
